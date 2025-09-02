@@ -8,74 +8,47 @@ import (
 	"io"
 	"log"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/gagliardetto/solana-go"
-	computebudget "github.com/gagliardetto/solana-go/programs/compute-budget"
 	"github.com/gagliardetto/solana-go/programs/system"
 	"github.com/gagliardetto/solana-go/rpc"
 
 	pb "sniperc/sniperc/proto/geyserpb"
 
+	"github.com/joho/godotenv"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 )
 
-var (
-	PUMP_FUN_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
-)
-
-const (
-	LamportsPerSOL           = 1_000_000_000
-	TotalSupply              = 1_000_000_000
-	MARKET_CAP_THRESHOLD_USD = 8000.00 // sniper which new tokens above $8000 market cap
-	BUY_AMOUNT_SOL           = 0.001
-)
-
-var CREATE_DISCRIMINATOR = []byte{0x18, 0x1e, 0xc8, 0x28, 0x05, 0x1c, 0x07, 0x77}
-var PUMPFUN_BUY_DISCRIMINATOR = []byte{0x66, 0x06, 0x3d, 0x12, 0x01, 0xda, 0xeb, 0xea}
-
-type tokenAuth struct {
-	token string
-}
-
-func (t tokenAuth) GetRequestMetadata(ctx context.Context, in ...string) (map[string]string, error) {
-	return map[string]string{"x-token": t.token}, nil
-}
-
-func (tokenAuth) RequireTransportSecurity() bool {
-	return false
-}
-
-var processingMutex sync.Mutex
-
 func main() {
 	log.Println("🚀 Starting sniper bot monitoring...")
+	err := godotenv.Load()
+	if err != nil {
+		log.Fatal("Error loading .env file")
+	}
 
-	buyerPrivateKey := os.Getenv("BUYER_PRIVATE_KEY_PATH")
-	if buyerPrivateKey == "" {
-		log.Fatal("❌ BUYER_PRIVATE_KEY_PATH environment variable not set")
+	buyer := os.Getenv("BUYER_PRIVATE_KEY_PATH")
+	if buyer == "" {
+		log.Fatal("💉BUYER_PRIVATE_KEY_PATH environment variable not set")
 	}
 
 	grpcEndpoint := os.Getenv("GRPC_ENDPOINT")
 	if grpcEndpoint == "" {
-		log.Fatal("❌ GRPC_ENDPOINT environment variable not set")
+		log.Fatal("💉GRPC_ENDPOINT environment variable not set")
 	}
 
 	grpcAuthToken := os.Getenv("GRPC_AUTH_TOKEN")
 	if grpcAuthToken == "" {
-		log.Fatal("❌ GRPC_AUTH_TOKEN environment variable not set")
+		log.Fatal("💉GRPC_AUTH_TOKEN environment variable not set")
 	}
 
-	pumpFunPK := solana.MustPublicKeyFromBase58(PUMP_FUN_PROGRAM_ID)
+	pumpFunPool := solana.MustPublicKeyFromBase58(PUMP_FUN_PROGRAM_ID)
 	systemProgramPK := solana.SystemProgramID
 
-	feeRecipientPK := solana.MustPublicKeyFromBase58("G5UZAVbAf46s7cKWoyKu8kYTip9DGTpbLZ2qa9Aq69dP")
-
-	buyerAccount := solana.MustPrivateKeyFromBase58(buyerPrivateKey)
-	log.Printf("✅ Buyer's Public Key: %s", buyerAccount.PublicKey().String())
+	buyerAccount := solana.MustPrivateKeyFromBase58(buyer)
+	log.Printf("✔ Buyer's Public Key: %s", buyerAccount.PublicKey().String())
 
 	priceCache := NewPriceCache()
 	go priceCache.UpdatePricePeriodically()
@@ -95,13 +68,13 @@ func main() {
 		}),
 	}
 
-	log.Printf("🔌 Connecting to Geyser: %s", grpcEndpoint)
+	log.Printf("🔌 Connecting to grpc: %s", grpcEndpoint)
 	conn, err := grpc.Dial(grpcEndpoint, opts...)
 	if err != nil {
-		log.Fatalf("❌ Failed to connect: %v", err)
+		log.Fatalf("💉Failed connection: %v", err)
 	}
 	defer conn.Close()
-	log.Println("✅ gRPC Connection Established.")
+	log.Println("✔ gRPC connected.")
 
 	client := pb.NewGeyserClient(conn)
 	ctx := context.Background()
@@ -129,13 +102,13 @@ func main() {
 
 	stream, err := client.Subscribe(ctx)
 	if err != nil {
-		log.Fatalf("❌ Failed to create subscription stream: %v", err)
+		log.Fatalf("💉Failed to create subscription stream: %v", err)
 	}
 
 	if err := stream.Send(subReq); err != nil {
-		log.Fatalf("❌ Failed to send subscription request: %v", err)
+		log.Fatalf("💉Failed to send subscription request: %v", err)
 	}
-	log.Println("✅ Subscribed. Waiting for 'create' transactions...")
+	log.Println("✔ Subscribed. Waiting for 'create' transactions...")
 	log.Printf("🎯 Monitoring for tokens with market cap >= $%.2f", MARKET_CAP_THRESHOLD_USD)
 
 	// Use custom Solana RPC endpoint, configurable via env var
@@ -149,7 +122,7 @@ func main() {
 	}
 
 	log.Println("Connecting to Solana RPC:", rpcEndpoint)
-	solanaRpcClient := rpc.New(rpcEndpoint)
+	rpcClient := rpc.New(rpcEndpoint)
 
 	//Monitor for new mint transactions
 	for {
@@ -159,7 +132,7 @@ func main() {
 			break
 		}
 		if err != nil {
-			log.Fatalf("❌ Error receiving message from stream: %v", err)
+			log.Fatalf("💉Error receiving message from stream: %v", err)
 		}
 
 		if txUpdate := resp.GetTransaction(); txUpdate != nil {
@@ -177,7 +150,7 @@ func main() {
 
 			var pumpFunProgramIndex uint32 = 999
 			for i, keyBytes := range fullAccountList {
-				if bytes.Equal(keyBytes, pumpFunPK.Bytes()) {
+				if bytes.Equal(keyBytes, pumpFunPool.Bytes()) {
 					pumpFunProgramIndex = uint32(i)
 					break
 				}
@@ -218,7 +191,7 @@ func main() {
 								eventAuthorityKey = accountPK
 							} else if accountPK.Equals(knownSystemProgram) {
 							} else if accountPK.Equals(knownTokenProgram) {
-							} else if accountPK.Equals(pumpFunPK) {
+							} else if accountPK.Equals(pumpFunPool) {
 								pumpProgramKey = accountPK
 							} else if accountPK.Equals(knownMetadataProgram) {
 							} else if accountPK.Equals(knownATAProgram) {
@@ -315,71 +288,10 @@ func main() {
 									log.Printf("🎯 TARGET ACQUIRED - Market Cap: $%.2f | Mint: %s", marketCapUSD, mintKey.String())
 									log.Printf("🚀 Attempting buy transaction...")
 
-									buyerATA, _, err := solana.FindAssociatedTokenAddress(buyerAccount.PublicKey(), mintKey)
-									if err != nil {
-										log.Printf("❌ Could not derive buyer's ATA: %v", err)
-										continue
-									}
-
-									recentBlockhash, err := solanaRpcClient.GetLatestBlockhash(context.TODO(), rpc.CommitmentProcessed)
-									if err != nil {
-										log.Printf("❌ Failed to get fresh blockhash: %v", err)
-										continue
-									}
-
-									const INITIAL_VIRTUAL_SOL_BUY = 30.0
-									const INITIAL_VIRTUAL_TOKENS_BUY = 1073000000.0
-									solDepositedInSOL := float64(initialSolLamports) / float64(LamportsPerSOL)
-									k := INITIAL_VIRTUAL_SOL_BUY * INITIAL_VIRTUAL_TOKENS_BUY
-
-									currentVirtualSol := INITIAL_VIRTUAL_SOL_BUY + solDepositedInSOL
-									currentVirtualTokens := k / currentVirtualSol
-
-									virtualSolAfterBuy := currentVirtualSol + BUY_AMOUNT_SOL
-									virtualTokensAfterBuy := k / virtualSolAfterBuy
-
-									tokensToBuy := currentVirtualTokens - virtualTokensAfterBuy
-									tokenAmountToBuy := uint64(tokensToBuy * 1_000_000)
-									maxSolCostLamports := uint64(BUY_AMOUNT_SOL * LamportsPerSOL * 1.20)
-
-									buyInstructionData := make([]byte, 0, len(PUMPFUN_BUY_DISCRIMINATOR)+16)
-									buyInstructionData = append(buyInstructionData, PUMPFUN_BUY_DISCRIMINATOR...)
-									buf := new(bytes.Buffer)
-									binary.Write(buf, binary.LittleEndian, tokenAmountToBuy)
-									binary.Write(buf, binary.LittleEndian, maxSolCostLamports)
-									buyInstructionData = append(buyInstructionData, buf.Bytes()...)
-
-									txBuilder := solana.NewTransactionBuilder()
-
-									txBuilder.AddInstruction(
-										computebudget.NewSetComputeUnitLimitInstruction(400_000).Build(),
-									).AddInstruction(
-										computebudget.NewSetComputeUnitPriceInstruction(500_000).Build(),
-									).AddInstruction(
-										solana.NewInstruction(
-											solana.SPLAssociatedTokenAccountProgramID,
-											solana.AccountMetaSlice{
-												{PublicKey: buyerAccount.PublicKey(), IsSigner: true, IsWritable: true},
-												{PublicKey: buyerATA, IsSigner: false, IsWritable: true},
-												{PublicKey: buyerAccount.PublicKey(), IsSigner: false, IsWritable: false},
-												{PublicKey: mintKey, IsSigner: false, IsWritable: false},
-												{PublicKey: solana.SystemProgramID, IsSigner: false, IsWritable: false},
-												{PublicKey: solana.TokenProgramID, IsSigner: false, IsWritable: false},
-											},
-											[]byte{1},
-										),
-									)
-
 									// Find the correct creator_vault PDA for the mint
 									var creatorVaultPDA solana.PublicKey
 									if !mintKey.IsZero() {
-										pda, _, err := solana.FindProgramAddress(
-											[][]byte{
-												[]byte("vault"),
-												mintKey.Bytes(),
-											},
-											pumpFunPK,
-										)
+										pda, err := FindCreatorVaultPDA(mintKey, pumpFunPool)
 										if err == nil {
 											creatorVaultPDA = pda
 										}
@@ -387,73 +299,32 @@ func main() {
 
 									// Find the creator_vault account in the fullAccountList
 									if !creatorVaultPDA.IsZero() {
-										for _, accountBytes := range fullAccountList {
-											pk := solana.PublicKeyFromBytes(accountBytes)
-											if pk.Equals(creatorVaultPDA) {
-												creatorVaultKey = pk
-												break
-											}
+										foundVault := FindCreatorVaultInAccountList(creatorVaultPDA, fullAccountList)
+										if !foundVault.IsZero() {
+											creatorVaultKey = foundVault
 										}
 									}
 
-									txBuilder.AddInstruction(
-										solana.NewInstruction(
-											pumpProgramKey,
-											solana.AccountMetaSlice{
-												{PublicKey: globalKey, IsSigner: false, IsWritable: false},
-												{PublicKey: feeRecipientPK, IsSigner: false, IsWritable: true},
-												{PublicKey: mintKey, IsSigner: false, IsWritable: true},
-												{PublicKey: bondingCurveKey, IsSigner: false, IsWritable: true},
-												{PublicKey: associatedBondingCurveKey, IsSigner: false, IsWritable: true},
-												{PublicKey: buyerATA, IsSigner: false, IsWritable: true},
-												{PublicKey: buyerAccount.PublicKey(), IsSigner: true, IsWritable: true},
-												{PublicKey: solana.SystemProgramID, IsSigner: false, IsWritable: false},
-												{PublicKey: solana.TokenProgramID, IsSigner: false, IsWritable: false},
-												{PublicKey: creatorVaultKey, IsSigner: false, IsWritable: true},
-												{PublicKey: eventAuthorityKey, IsSigner: false, IsWritable: false},
-												{PublicKey: pumpProgramKey, IsSigner: false, IsWritable: false},
-											},
-											buyInstructionData,
-										),
-									)
-
-									txBuilder.SetFeePayer(buyerAccount.PublicKey())
-									txBuilder.SetRecentBlockHash(recentBlockhash.Value.Blockhash)
-
-									txBuy, err := txBuilder.Build()
-									if err != nil {
-										log.Printf("❌ Failed to build transaction: %v", err)
-										continue
+									// Prepare trade parameters
+									tradeParams := TokenTradeParams{
+										MintAddress:                   mintKey,
+										BondingCurveAddress:           bondingCurveKey,
+										AssociatedBondingCurveAddress: associatedBondingCurveKey,
+										CreatorVaultAddress:           creatorVaultKey,
+										GlobalAddress:                 globalKey,
+										EventAuthorityAddress:         eventAuthorityKey,
+										PumpProgramAddress:            pumpProgramKey,
+										InitialSolDeposit:             initialSolLamports,
+										TraderAccount:                 buyerAccount,
+										SolanaClient:                  rpcClient,
 									}
 
-									_, err = txBuy.Sign(
-										func(key solana.PublicKey) *solana.PrivateKey {
-											if buyerAccount.PublicKey().Equals(key) {
-												return &buyerAccount
-											}
-											return nil
-										},
-									)
+									// Execute the token purchase
+									err := ExecuteTokenPurchase(tradeParams, BUY_AMOUNT_SOL)
 									if err != nil {
-										log.Printf("❌ Failed to sign transaction: %v", err)
+										log.Printf("💉Failed to execute token purchase: %v", err)
 										continue
 									}
-
-									buySignature, err := solanaRpcClient.SendTransactionWithOpts(
-										context.TODO(),
-										txBuy,
-										rpc.TransactionOpts{
-											SkipPreflight:       true,
-											PreflightCommitment: rpc.CommitmentProcessed,
-										},
-									)
-									if err != nil {
-										log.Printf("❌ Failed to send buy transaction: %v", err)
-										continue
-									}
-
-									log.Printf("✅ Buy Transaction sent! Signature: %s", buySignature.String())
-									log.Printf("🔍 View on Solscan: https://solscan.io/tx/%s", buySignature.String())
 								}
 							}
 						}
